@@ -1,80 +1,449 @@
 ---
 title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+description: "Initialize CoreCrypto, create an MLS conversation, and send an encrypted message on TypeScript/WASM, Kotlin/Android, or Swift/iOS."
 ---
 
-## Get started in three steps
+This guide walks you through the minimal steps to get CoreCrypto running on your platform. By the end you will have:
 
-Get your documentation site running locally and make your first customization.
+1. Opened an encrypted database.
+2. Initialized an MLS session.
+3. Created a conversation.
+4. Encrypted and decrypted a message.
 
-### Step 1: Set up your local environment
+<Tabs>
+  <Tab title="TypeScript / WASM">
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+    ## Installation
 
-### Step 2: Deploy your changes
+    <Steps>
+      <Step title="Install the npm package">
+        CoreCrypto is published as `@wireapp/core-crypto`. Install it with your package manager:
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+        ```bash
+        npm install @wireapp/core-crypto
+        ```
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+        The package ships two entry points:
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+        - `@wireapp/core-crypto/browser` — WASM binary for browsers and bundlers.
+        - `@wireapp/core-crypto/native` — N-API binary for Node.js.
 
-### Step 3: Go live
+        <Note>
+          The browser entry point includes a `.wasm` binary that must be served as a static asset. See your bundler's documentation for how to handle `.wasm` files.
+        </Note>
+      </Step>
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+      <Step title="Initialize the WASM module">
+        Before using any CoreCrypto APIs in a browser context, initialize the WASM module once at startup:
 
-## Next steps
+        ```typescript
+        import { initWasmModule } from "@wireapp/core-crypto/browser";
 
-Now that you have your docs running, explore these key features:
+        // Pass the path to the directory containing `index_bg.wasm`.
+        // Omit the argument if the file is served from the package root.
+        await initWasmModule("/assets/core-crypto/");
+        ```
+      </Step>
+
+      <Step title="Open a database">
+        CoreCrypto stores all keying material in an encrypted database. On WASM, this is backed by IndexedDB.
+
+        ```typescript
+        import {
+          CoreCrypto,
+          Database,
+          DatabaseKey,
+        } from "@wireapp/core-crypto/browser";
+
+        // Generate or load a 32-byte database key.
+        const keyBytes = new Uint8Array(32);
+        crypto.getRandomValues(keyBytes);
+        const dbKey = new DatabaseKey(keyBytes.buffer);
+
+        // Open (or create) the database. The first argument is the database name.
+        const database = await Database.open("my-app-db", dbKey);
+        ```
+      </Step>
+
+      <Step title="Create a CoreCrypto instance">
+        Construct a `CoreCrypto` instance from the opened database:
+
+        ```typescript
+        const cc = CoreCrypto.new(database);
+        ```
+      </Step>
+
+      <Step title="Initialize MLS in a transaction">
+        All state-mutating operations run inside a transaction. Initialize MLS and register a credential within a single transaction:
+
+        ```typescript
+        import {
+          ClientId,
+          Credential,
+          Ciphersuite,
+        } from "@wireapp/core-crypto/browser";
+
+        // Your MLS transport implementation — sends commits and messages
+        // to your delivery service.
+        const transport = {
+          async sendCommitBundle(commitBundle) {
+            // POST commitBundle to your delivery service
+            return MlsTransportResponse.Success.new();
+          },
+          async sendMessage(message) {
+            // POST message to your delivery service
+            return MlsTransportResponse.Success.new();
+          },
+          async prepareForTransport(historySecret) {
+            return historySecret.clientId.copyBytes();
+          },
+        };
+
+        const encoder = new TextEncoder();
+        const clientId = new ClientId(encoder.encode("alice@device1").buffer);
+        const ciphersuite = Ciphersuite.Mls128Dhkemx25519Aes128gcmSha256Ed25519;
+
+        await cc.newTransaction(async (ctx) => {
+          await ctx.mlsInit(clientId, transport);
+          await ctx.addCredential(
+            Credential.basic(ciphersuite, clientId)
+          );
+        });
+        ```
+
+        <Info>
+          `newTransaction` commits all changes to the keystore if the callback returns successfully. If the callback throws, all changes are discarded.
+        </Info>
+      </Step>
+
+      <Step title="Create a conversation">
+        ```typescript
+        import { ConversationId } from "@wireapp/core-crypto/browser";
+
+        const conversationId = new ConversationId(
+          encoder.encode("my-conversation-id").buffer
+        );
+
+        await cc.newTransaction(async (ctx) => {
+          // Retrieve the credential registered during mlsInit.
+          const [credentialRef] = await ctx.getCredentials();
+          await ctx.createConversation(conversationId, credentialRef);
+        });
+        ```
+      </Step>
+
+      <Step title="Encrypt and decrypt a message">
+        ```typescript
+        // Encrypt a message as the conversation creator.
+        const plaintext = encoder.encode("Hello, MLS!");
+        const ciphertext = await cc.newTransaction(async (ctx) => {
+          return await ctx.encryptMessage(conversationId, plaintext.buffer);
+        });
+
+        // On the receiving end, decrypt the message.
+        const decryptResult = await cc.newTransaction(async (ctx) => {
+          return await ctx.decryptMessage(conversationId, ciphertext);
+        });
+
+        const decoder = new TextDecoder();
+        const decryptedText = decoder.decode(decryptResult.message);
+        console.log(decryptedText); // "Hello, MLS!"
+        ```
+      </Step>
+    </Steps>
+
+  </Tab>
+
+  <Tab title="Kotlin / Android">
+
+    ## Installation
+
+    <Steps>
+      <Step title="Add the Maven dependency">
+        CoreCrypto is published to Maven Central under `com.wire`. Add the dependency to your `build.gradle.kts`:
+
+        ```kotlin
+        dependencies {
+            implementation("com.wire:core-crypto-android:9.0.1")
+        }
+        ```
+
+        The library requires a minimum SDK of API 30+. Ensure `compileOptions` target Java 17:
+
+        ```kotlin
+        android {
+            compileOptions {
+                sourceCompatibility = JavaVersion.VERSION_17
+                targetCompatibility = JavaVersion.VERSION_17
+            }
+        }
+        ```
+      </Step>
+
+      <Step title="Open a database">
+        CoreCrypto stores keying material in an SQLCipher-encrypted database on disk.
+
+        ```kotlin
+        import com.wire.crypto.CoreCrypto
+        import com.wire.crypto.Database
+        import com.wire.crypto.DatabaseKey
+        import java.security.SecureRandom
+
+        // Generate a 32-byte database key.
+        fun genDatabaseKey(): DatabaseKey {
+            val bytes = ByteArray(32)
+            SecureRandom().nextBytes(bytes)
+            return DatabaseKey(bytes)
+        }
+
+        // Open (or create) the database at the given path.
+        val dbPath = context.filesDir.resolve("corecrypto-keystore").absolutePath
+        val dbKey = genDatabaseKey()
+        val database = Database.open(dbPath, dbKey)
+        ```
+      </Step>
+
+      <Step title="Create a CoreCrypto instance">
+        ```kotlin
+        val cc = CoreCrypto(database)
+        ```
+      </Step>
+
+      <Step title="Initialize MLS in a transaction">
+        ```kotlin
+        import com.wire.crypto.ClientId
+        import com.wire.crypto.Credential
+        import com.wire.crypto.CIPHERSUITE_DEFAULT
+        import com.wire.crypto.MlsTransport
+        import com.wire.crypto.MlsTransportResponse
+        import com.wire.crypto.CommitBundle
+        import com.wire.crypto.HistorySecret
+        import com.wire.crypto.MlsTransportData
+
+        val transport = object : MlsTransport {
+            override suspend fun sendCommitBundle(commitBundle: CommitBundle): MlsTransportResponse {
+                // POST commitBundle to your delivery service
+                return MlsTransportResponse.Success
+            }
+            override suspend fun sendMessage(mlsMessage: ByteArray): MlsTransportResponse {
+                // POST mlsMessage to your delivery service
+                return MlsTransportResponse.Success
+            }
+            override suspend fun prepareForTransport(historySecret: HistorySecret): MlsTransportData {
+                return "secret".encodeToByteArray()
+            }
+        }
+
+        val clientId = ClientId("alice@device1".toByteArray())
+
+        cc.transaction { ctx ->
+            ctx.mlsInit(clientId, transport)
+            ctx.addCredential(Credential.basic(CIPHERSUITE_DEFAULT, clientId))
+        }
+        ```
+
+        <Info>
+          `transaction` is a suspending function. Call it from a coroutine or `runBlocking`. If the block throws, all changes within the transaction are rolled back.
+        </Info>
+      </Step>
+
+      <Step title="Create a conversation">
+        ```kotlin
+        import com.wire.crypto.ConversationId
+        import com.wire.crypto.CREDENTIAL_TYPE_DEFAULT
+
+        val conversationId = ConversationId("my-conversation-id".toByteArray())
+
+        cc.transaction { ctx ->
+            val credentials = ctx.findCredentials(
+                clientId = null,
+                publicKey = null,
+                ciphersuite = CIPHERSUITE_DEFAULT,
+                credentialType = CREDENTIAL_TYPE_DEFAULT,
+                earliestValidity = null
+            )
+            ctx.createConversation(conversationId, credentials.last(), null)
+        }
+        ```
+      </Step>
+
+      <Step title="Encrypt and decrypt a message">
+        ```kotlin
+        // Encrypt a message.
+        val ciphertext = cc.transaction { ctx ->
+            ctx.encryptMessage(conversationId, "Hello, MLS!".toByteArray())
+        }
+
+        // On the receiving end, decrypt the message.
+        val decryptResult = cc.transaction { ctx ->
+            ctx.decryptMessage(conversationId, ciphertext)
+        }
+
+        val plaintext = decryptResult.message?.decodeToString()
+        println(plaintext) // "Hello, MLS!"
+        ```
+      </Step>
+
+      <Step title="Clean up">
+        Close the `CoreCrypto` instance when you are done to release native resources:
+
+        ```kotlin
+        cc.close()
+        ```
+      </Step>
+    </Steps>
+
+  </Tab>
+
+  <Tab title="Swift / iOS">
+
+    ## Installation
+
+    <Steps>
+      <Step title="Add the XCFramework">
+        `WireCoreCrypto` is distributed as an XCFramework built from the `crypto-ffi` crate. Add it to your Xcode project:
+
+        1. Download the `WireCoreCrypto.xcframework` artifact from the [GitHub releases page](https://github.com/wireapp/core-crypto/releases).
+        2. Drag the `.xcframework` into your Xcode project's **Frameworks, Libraries, and Embedded Content** section.
+        3. Set the embed setting to **Embed & Sign**.
+
+        Then import the module in your Swift files:
+
+        ```swift
+        import WireCoreCrypto
+        ```
+      </Step>
+
+      <Step title="Open a database">
+        CoreCrypto stores keying material in an SQLCipher-encrypted database on disk.
+
+        ```swift
+        import WireCoreCrypto
+        import Security
+
+        // Generate a 32-byte database key.
+        func genDatabaseKey() -> DatabaseKey {
+            var bytes = [UInt8](repeating: 0, count: 32)
+            _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+            return try! DatabaseKey(key: Data(bytes))
+        }
+
+        let dbURL = FileManager.default
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("corecrypto-keystore")
+
+        let database = try await Database.open(
+            location: dbURL.path,
+            key: genDatabaseKey()
+        )
+        ```
+      </Step>
+
+      <Step title="Create a CoreCrypto instance">
+        ```swift
+        let cc = try CoreCrypto(database: database)
+        ```
+      </Step>
+
+      <Step title="Initialize MLS in a transaction">
+        ```swift
+        // Implement MlsTransport to connect CoreCrypto to your delivery service.
+        final class MyMlsTransport: MlsTransport {
+            func sendCommitBundle(commitBundle: CommitBundle) async throws -> MlsTransportResponse {
+                // POST commitBundle to your delivery service
+                return .success
+            }
+            func sendMessage(mlsMessage: Data) async throws -> MlsTransportResponse {
+                // POST mlsMessage to your delivery service
+                return .success
+            }
+            func prepareForTransport(historySecret: HistorySecret) async throws -> MlsTransportData {
+                return historySecret.clientId
+            }
+        }
+
+        let transport = MyMlsTransport()
+        let clientId = ClientId(bytes: "alice@device1".data(using: .utf8)!)
+        let ciphersuite = Ciphersuite.mls128Dhkemx25519Aes128gcmSha256Ed25519
+
+        try await cc.transaction { ctx in
+            try await ctx.mlsInit(clientId: clientId, transport: transport)
+            _ = try await ctx.addCredential(
+                credential: Credential.basic(ciphersuite: ciphersuite, clientId: clientId)
+            )
+        }
+        ```
+
+        <Info>
+          `transaction` commits all changes when the closure returns without throwing. On error, all changes within the transaction are discarded.
+        </Info>
+      </Step>
+
+      <Step title="Create a conversation">
+        ```swift
+        let conversationId = ConversationId(
+            bytes: "my-conversation-id".data(using: .utf8)!
+        )
+
+        try await cc.transaction { ctx in
+            let credentials = try await ctx.findCredentials(
+                clientId: nil,
+                publicKey: nil,
+                ciphersuite: ciphersuite,
+                credentialType: .basic,
+                earliestValidity: nil
+            )
+            try await ctx.createConversation(
+                conversationId: conversationId,
+                credentialRef: credentials.first!,
+                externalSender: nil
+            )
+        }
+        ```
+      </Step>
+
+      <Step title="Encrypt and decrypt a message">
+        ```swift
+        // Encrypt a message.
+        let ciphertext = try await cc.transaction { ctx in
+            try await ctx.encryptMessage(
+                conversationId: conversationId,
+                message: "Hello, MLS!".data(using: .utf8)!
+            )
+        }
+
+        // On the receiving end, decrypt the message.
+        let decryptResult = try await cc.transaction { ctx in
+            try await ctx.decryptMessage(
+                conversationId: conversationId,
+                payload: ciphertext
+            )
+        }
+
+        if let messageData = decryptResult.message {
+            let plaintext = String(data: messageData, encoding: .utf8)
+            print(plaintext!) // "Hello, MLS!"
+        }
+        ```
+      </Step>
+    </Steps>
+
+  </Tab>
+</Tabs>
+
+## What to read next
 
 <CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
+  <Card title="Architecture" icon="sitemap" href="/concepts/architecture">
+    Understand the keystore, MLS provider, and FFI layers.
+  </Card>
+  <Card title="MLS protocol" icon="shield-halved" href="/concepts/mls-protocol">
+    Deep dive into MLS groups, epochs, and key schedules.
+  </Card>
+  <Card title="TypeScript guide" icon="js" href="/platforms/typescript-wasm">
+    Full integration guide for the browser and Node.js.
+  </Card>
+  <Card title="API reference" icon="code" href="/reference/core-crypto">
+    Complete reference for all CoreCrypto types and methods.
+  </Card>
 </CardGroup>
-
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>

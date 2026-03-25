@@ -1,97 +1,69 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "Wire CoreCrypto"
+description: "A Rust-based MLS and Proteus cryptographic multiplexer with encrypted persistent storage, providing FFI bindings for iOS, Android, and WebAssembly."
 ---
 
-## Setting up
-
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Get up and running with CoreCrypto in minutes across any platform.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Architecture" icon="sitemap" href="/concepts/architecture">
+    Understand how CoreCrypto's components fit together.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Platform Guides" icon="layer-group" href="/platforms/typescript-wasm">
+    Integration guides for TypeScript/WASM, Kotlin/Android, and Swift/iOS.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="API Reference" icon="code" href="/reference/core-crypto">
+    Full API reference for all CoreCrypto types and methods.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## What is Wire CoreCrypto?
 
-Everything you need to create world-class documentation.
+Wire CoreCrypto is a cryptographic library written in Rust that provides a unified, ergonomic API for the **Messaging Layer Security (MLS)** and **Proteus** end-to-end encryption protocols. It is the cryptographic backbone of Wire's secure messaging platform.
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+CoreCrypto abstracts protocol-level complexity and exposes a consistent interface across all supported platforms:
 
-## Need inspiration?
+- **Rust** — native library with full API access
+- **TypeScript/JavaScript** — compiled to WebAssembly via `wasm-bindgen`
+- **Kotlin/Android** — native bindings via UniFFI
+- **Swift/iOS** — native bindings via UniFFI as an XCFramework
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+<CardGroup cols={2}>
+  <Card title="MLS Protocol" icon="shield-halved" href="/concepts/mls-protocol">
+    Group messaging with forward secrecy and post-compromise security.
+  </Card>
+  <Card title="Proteus Protocol" icon="lock" href="/concepts/proteus-protocol">
+    Signal-based double ratchet for one-to-one and legacy messaging.
+  </Card>
+  <Card title="Encrypted Keystore" icon="database" href="/concepts/keystore">
+    SQLCipher-backed storage on native, AES256-GCM over IndexedDB on WASM.
+  </Card>
+  <Card title="End-to-End Identity" icon="id-card" href="/e2ei/overview">
+    ACME-based certificate enrollment for verifiable user identity.
+  </Card>
+</CardGroup>
+
+## Key features
+
+<AccordionGroup>
+  <Accordion title="Unified MLS and Proteus API">
+    CoreCrypto wraps both MLS (via a Wire fork of OpenMLS) and Proteus (via a Wire fork of the Proteus library) behind a single `CoreCrypto` struct and `TransactionContext`. You initialize once, and the same transaction-based API handles both protocols consistently.
+  </Accordion>
+  <Accordion title="Transaction-based mutations">
+    All state-mutating operations must go through a `TransactionContext`. Changes are buffered in memory and atomically flushed to the encrypted keystore when the transaction is committed. This prevents partial writes and ensures consistency.
+  </Accordion>
+  <Accordion title="Multi-platform FFI">
+    The `crypto-ffi` crate wraps the core library with UniFFI annotations (for Kotlin/Swift) and wasm-bindgen annotations (for TypeScript). A single Rust codebase powers all platform bindings.
+  </Accordion>
+  <Accordion title="End-to-End Identity (E2EI)">
+    CoreCrypto implements Wire's E2EI protocol: devices acquire X.509 certificates from an ACME server using DPoP (device identity) and OIDC (user identity) challenges. Certificates are bound to MLS credentials, enabling verifiable sender identity in group conversations.
+  </Accordion>
+  <Accordion title="Multiple MLS ciphersuites">
+    Supports MLS ciphersuites including MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519, MLS_256_DHKEMP384_AES256GCM_SHA384_P384, MLS_128_X25519KYBER768DRAFT00_AES128GCM_SHA256_Ed25519, and others. Configurable per-conversation.
+  </Accordion>
+</AccordionGroup>
+
+## License
+
+Wire CoreCrypto is released under the [GPL-3.0 License](https://github.com/wireapp/core-crypto/blob/main/LICENSE). This repository is part of the Wire open-source platform. For licensing information, see [wire.com/legal/licenses/](https://wire.com/legal/licenses/).

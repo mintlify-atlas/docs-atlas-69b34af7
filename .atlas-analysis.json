@@ -1,0 +1,94 @@
+{
+  "projectType": "sdk-library",
+  "projectName": "Wire CoreCrypto",
+  "projectDescription": "A Rust-based MLS and Proteus cryptographic multiplexer with encrypted persistent storage, providing FFI bindings for iOS, Android, and WebAssembly targets.",
+  "theme": "aspen",
+  "primaryColor": "#7c7c7c",
+  "lightColor": "#040404",
+  "darkColor": "#bababa",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": ["introduction", "quickstart"]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/architecture",
+              "concepts/mls-protocol",
+              "concepts/proteus-protocol",
+              "concepts/keystore"
+            ]
+          },
+          {
+            "group": "Platform Guides",
+            "pages": [
+              "platforms/typescript-wasm",
+              "platforms/kotlin-android",
+              "platforms/swift-ios"
+            ]
+          },
+          {
+            "group": "End-to-End Identity",
+            "pages": [
+              "e2ei/overview",
+              "e2ei/enrollment"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Reference",
+        "groups": [
+          {
+            "group": "API Reference",
+            "pages": [
+              "reference/core-crypto",
+              "reference/transaction-context",
+              "reference/mls-conversations",
+              "reference/key-packages",
+              "reference/credentials",
+              "reference/e2ei-api"
+            ]
+          },
+          {
+            "group": "FFI & Bindings",
+            "pages": [
+              "reference/type-mapping",
+              "reference/building"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Unified MLS and Proteus protocol abstraction behind a single ergonomic API",
+    "Encrypted persistent keystore using SQLCipher on native platforms and AES256-GCM over IndexedDB on WASM",
+    "Multi-platform FFI bindings: Swift/iOS via UniFFI, Kotlin/Android via UniFFI, TypeScript via wasm-bindgen",
+    "End-to-End Identity (E2EI) support using ACME protocol with DPoP and OIDC challenges",
+    "Transaction-based API ensuring atomic, consistent mutations to cryptographic state",
+    "Support for multiple MLS ciphersuites and X.509 certificate credentials"
+  ],
+  "publicApiSurface": [
+    "CoreCrypto::new(database: Database) -> CoreCrypto",
+    "CoreCrypto::transaction() -> TransactionContext",
+    "TransactionContext::mls_init(client_id, ciphersuites, nb_key_package) -> Result<()>",
+    "TransactionContext::new_conversation(id, creator_credential_type, config) -> Result<()>",
+    "TransactionContext::decrypt_message(conversation_id, payload) -> Result<MlsConversationDecryptMessage>",
+    "TransactionContext::encrypt_message(conversation_id, message) -> Result<Vec<u8>>",
+    "TransactionContext::add_members_to_conversation(id, key_packages) -> Result<MlsCommitBundle>",
+    "TransactionContext::remove_members_from_conversation(id, clients) -> Result<MlsCommitBundle>",
+    "TransactionContext::update_keying_material(conversation_id) -> Result<MlsCommitBundle>",
+    "TransactionContext::e2ei_new_enrollment(client_id, display_name, handle, expiry_sec, ciphersuite) -> Result<E2eiEnrollment>",
+    "TransactionContext::e2ei_rotate(conversation_id, enrollment, certificate_chain) -> Result<RotateBundle>",
+    "TransactionContext::proteus_session_from_prekey(session_id, prekey) -> Result<()>",
+    "TransactionContext::proteus_encrypt(session_id, plaintext) -> Result<Vec<u8>>",
+    "TransactionContext::proteus_decrypt(session_id, ciphertext) -> Result<Vec<u8>>",
+    "MlsTransport (trait): send_commit_bundle, send_message, prepare_for_transport"
+  ]
+}

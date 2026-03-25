@@ -1,0 +1,297 @@
+---
+title: CoreCrypto
+description: The top-level struct that manages the MLS session, database, and PKI environment. All mutating operations are performed through a TransactionContext.
+---
+
+`CoreCrypto` is the root handle to a Wire CoreCrypto instance. It wraps a `Database`, an optional `PkiEnvironment`, and an optional MLS `Session`. It is cheap to clone — all heavy state is stored behind `Arc` pointers.
+
+To perform any operation that mutates state, call [`CoreCrypto::new_transaction`](#method-new_transaction) to obtain a [`TransactionContext`](/reference/transaction-context), perform your operations, then call [`TransactionContext::finish`](/reference/transaction-context#finish) to commit.
+
+---
+
+## Constructor
+
+### `CoreCrypto::new`
+
+```rust
+pub fn new(database: Database) -> Self
+```
+
+Creates a new `CoreCrypto` instance without any initialised MLS session. The database must already be open. The MLS session is initialised lazily via [`TransactionContext::mls_init`](/reference/transaction-context#mls_init).
+
+<ParamField path="database" type="Database" required>
+  An open keystore database handle. Obtain one via `Database::open` or an in-memory variant for testing.
+</ParamField>
+
+**Example**
+
+```rust
+use core_crypto::{CoreCrypto, Database, DatabaseKey};
+
+let key = DatabaseKey::generate();
+let db = Database::open(ConnectionType::Persistent("path/to/keystore"), &key).await?;
+let cc = CoreCrypto::new(db);
+```
+
+---
+
+## Methods
+
+### `new_transaction`
+
+```rust
+pub async fn new_transaction(&self) -> Result<TransactionContext>
+```
+
+Opens a new database transaction. All operations that persist data will be buffered in memory. Call [`TransactionContext::finish`](/reference/transaction-context#finish) to commit, or [`TransactionContext::abort`](/reference/transaction-context#abort) to roll back.
+
+<ResponseField name="TransactionContext" type="TransactionContext">
+  A context through which all mutating operations must be performed.
+</ResponseField>
+
+**Example**
+
+```rust
+let tx = cc.new_transaction().await?;
+tx.mls_init(client_id, transport).await?;
+tx.finish().await?;
+```
+
+---
+
+### `set_pki_environment`
+
+```rust
+pub async fn set_pki_environment(
+    &self,
+    pki_environment: Option<PkiEnvironment>,
+) -> Result<()>
+```
+
+Sets (or clears) the PKI environment used to validate X.509 certificates in E2EI flows. Must be called before any E2EI operations. If an MLS session is already initialised, the session's crypto provider is also updated.
+
+<ParamField path="pki_environment" type="Option<PkiEnvironment>">
+  The new PKI environment. Pass `None` to clear the current one.
+</ParamField>
+
+**Example**
+
+```rust
+let pki_env = build_pki_environment_from_trust_anchors(&roots)?;
+cc.set_pki_environment(Some(pki_env)).await?;
+```
+
+---
+
+### `get_pki_environment`
+
+```rust
+pub async fn get_pki_environment(&self) -> Option<PkiEnvironment>
+```
+
+Returns a clone of the currently configured PKI environment, or `None` if none has been set.
+
+<ResponseField name="Option<PkiEnvironment>" type="Option<PkiEnvironment>">
+  The current PKI environment, if any.
+</ResponseField>
+
+---
+
+### `mls_session`
+
+```rust
+pub async fn mls_session(&self) -> Result<Session<Database>>
+```
+
+Returns the active MLS session. Fails with `MlsNotInitialized` if [`mls_init`](/reference/transaction-context#mls_init) has not been called yet.
+
+<ResponseField name="Session" type="Session<Database>">
+  A cheap clone of the current MLS session. Contains the client identity, crypto provider, and transport.
+</ResponseField>
+
+---
+
+### `database`
+
+```rust
+pub fn database(&self) -> Database
+```
+
+Returns a clone of the underlying keystore database handle. Cheap to call — the inner connection is `Arc`-wrapped.
+
+<ResponseField name="Database" type="Database">
+  A handle to the keystore database.
+</ResponseField>
+
+---
+
+## `MlsTransport` trait
+
+Implementors of this trait are supplied by the application and provide the delivery-service communication layer. The trait must be implemented and passed to `mls_init` (or `e2ei_mls_init_only`) before any commit or message can be sent.
+
+```rust
+#[async_trait]
+pub trait MlsTransport: std::fmt::Debug + Send + Sync {
+    async fn send_commit_bundle(
+        &self,
+        commit_bundle: MlsCommitBundle,
+    ) -> Result<MlsTransportResponse>;
+
+    async fn send_message(
+        &self,
+        mls_message: Vec<u8>,
+    ) -> Result<MlsTransportResponse>;
+
+    async fn prepare_for_transport(
+        &self,
+        secret: &HistorySecret,
+    ) -> Result<MlsTransportData>;
+}
+```
+
+### Methods
+
+<ParamField path="send_commit_bundle" type="async fn">
+  Called when a commit (with optional welcome and group info) needs to be delivered to the Delivery Service commit endpoint.
+</ParamField>
+
+<ParamField path="send_message" type="async fn">
+  Called when an application message needs to be delivered to the Delivery Service message endpoint.
+</ParamField>
+
+<ParamField path="prepare_for_transport" type="async fn">
+  Called before a `HistorySecret` is transmitted. Use this to package the secret in the format your transport layer expects (JSON, protobuf, etc.).
+</ParamField>
+
+**Example**
+
+```rust
+#[derive(Debug)]
+struct MyTransport { /* ... */ }
+
+#[async_trait]
+impl MlsTransport for MyTransport {
+    async fn send_commit_bundle(
+        &self,
+        bundle: MlsCommitBundle,
+    ) -> core_crypto::Result<MlsTransportResponse> {
+        // POST bundle to delivery service
+        Ok(MlsTransportResponse::Success)
+    }
+
+    async fn send_message(
+        &self,
+        msg: Vec<u8>,
+    ) -> core_crypto::Result<MlsTransportResponse> {
+        // POST message to delivery service
+        Ok(MlsTransportResponse::Success)
+    }
+
+    async fn prepare_for_transport(
+        &self,
+        secret: &core_crypto::HistorySecret,
+    ) -> core_crypto::Result<core_crypto::MlsTransportData> {
+        let bytes = serde_json::to_vec(secret)?;
+        Ok(bytes.into())
+    }
+}
+```
+
+---
+
+## `MlsTransportResponse` enum
+
+Returned by [`MlsTransport`](#mlstransport-trait) methods to indicate how the Delivery Service processed the message.
+
+```rust
+pub enum MlsTransportResponse {
+    Success,
+    Retry,
+    Abort { reason: String },
+}
+```
+
+<ResponseField name="Success" type="variant">
+  The message was accepted by the Delivery Service. Core Crypto will merge the commit locally.
+</ResponseField>
+
+<ResponseField name="Retry" type="variant">
+  The client should consume all pending incoming messages and then retry sending. Core Crypto handles the retry loop automatically, renewing the commit as needed.
+</ResponseField>
+
+<ResponseField name="Abort" type="variant">
+  The message was definitively rejected. The commit is discarded. `reason` contains a human-readable explanation from the Delivery Service.
+</ResponseField>
+
+---
+
+## Build metadata
+
+### `BUILD_METADATA` constant
+
+```rust
+pub const BUILD_METADATA: BuildMetadata = /* ... */;
+```
+
+A static value populated at compile time via `vergen`. Useful for diagnostics and crash reports.
+
+### `BuildMetadata` struct
+
+```rust
+pub struct BuildMetadata {
+    pub timestamp: &'static str,
+    pub cargo_debug: &'static str,
+    pub cargo_features: &'static str,
+    pub opt_level: &'static str,
+    pub target_triple: &'static str,
+    pub git_branch: &'static str,
+    pub git_describe: &'static str,
+    pub git_sha: &'static str,
+    pub git_dirty: &'static str,
+}
+```
+
+<ResponseField name="timestamp" type="&'static str">
+  ISO-8601 build timestamp.
+</ResponseField>
+
+<ResponseField name="cargo_debug" type="&'static str">
+  `"true"` for debug builds, `"false"` for release.
+</ResponseField>
+
+<ResponseField name="cargo_features" type="&'static str">
+  Comma-separated list of enabled Cargo features at build time.
+</ResponseField>
+
+<ResponseField name="opt_level" type="&'static str">
+  Cargo optimisation level (`"0"` – `"3"`, `"s"`, `"z"`).
+</ResponseField>
+
+<ResponseField name="target_triple" type="&'static str">
+  The Rust target triple (e.g. `"aarch64-apple-ios"`).
+</ResponseField>
+
+<ResponseField name="git_branch" type="&'static str">
+  The git branch at build time.
+</ResponseField>
+
+<ResponseField name="git_describe" type="&'static str">
+  Output of `git describe` at build time.
+</ResponseField>
+
+<ResponseField name="git_sha" type="&'static str">
+  The full git commit hash.
+</ResponseField>
+
+<ResponseField name="git_dirty" type="&'static str">
+  `"true"` if uncommitted changes were present at build time.
+</ResponseField>
+
+**Example**
+
+```rust
+use core_crypto::BUILD_METADATA;
+
+println!("CoreCrypto {} ({})", BUILD_METADATA.git_describe, BUILD_METADATA.git_sha);
+println!("Built at: {}", BUILD_METADATA.timestamp);
+```

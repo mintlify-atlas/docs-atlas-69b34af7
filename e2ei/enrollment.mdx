@@ -1,0 +1,448 @@
+---
+title: "Enrollment"
+description: "Step-by-step guide to the E2EI enrollment API: from creating an enrollment handle to completing the ACME certificate issuance and registering the X.509 credential with CoreCrypto."
+---
+
+E2EI enrollment is a stateful protocol. CoreCrypto tracks all intermediate values inside an `E2eiEnrollment` handle (exposed as `RustyE2eIdentity` in the lower-level crate). You must hold onto this handle for the entire enrollment session and pass it to the final completion step.
+
+<Warning>
+  The enrollment steps must be performed in order. Each ACME request uses a `replay-nonce` from the previous response. Reusing or skipping nonces causes the ACME server to reject the request.
+</Warning>
+
+## Prerequisites
+
+Before starting enrollment:
+
+1. The PKI environment must be set up. Register the ACME root CA with `e2ei_register_acme_ca` and any intermediate CAs with `e2ei_register_intermediate_ca_pem`.
+2. You must know the client ID in Wire format (`wireapp://<user-b64url>!<device-hex>@<domain>`), the user's display name, and the user's Wire handle.
+
+```rust
+// Check if the PKI environment is ready.
+let ready = transaction.e2ei_is_pki_env_setup().await;
+assert!(ready, "register the ACME CA first");
+```
+
+## Full enrollment flow
+
+<Steps>
+
+<Step title="Create an enrollment handle">
+
+Call `e2ei_new_enrollment` on the transaction context. This generates the ACME account keypair and the MLS signing keypair internally.
+
+```rust
+let mut enrollment = transaction
+    .e2ei_new_enrollment(
+        client_id,           // ClientId — e.g. the Wire client URI bytes
+        "Alice Smith".into(),  // display_name
+        "alice_wire@wire.localhost".into(), // handle
+        Some("wire".into()),  // team (optional)
+        90 * 24 * 3600,       // expiry_sec — certificate lifetime in seconds
+        Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519,
+    )
+    .await?;
+```
+
+**Parameters:**
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `client_id` | `ClientId` | Wire client identifier (user UUID + device hex + domain) |
+| `display_name` | `String` | Human-readable name shown in the app |
+| `handle` | `String` | Wire user handle |
+| `team` | `Option<String>` | Wire team slug, if applicable |
+| `expiry_sec` | `u32` | Requested certificate lifetime in seconds |
+| `ciphersuite` | `Ciphersuite` | MLS ciphersuite determining the signature algorithm |
+
+<Info>
+  TypeScript (WASM) and Kotlin/Swift (UniFFI) clients access the same logic through their respective FFI wrappers. The method names and parameter order match the Rust API.
+</Info>
+
+</Step>
+
+<Step title="Fetch the ACME directory">
+
+Make a `GET` request to the ACME directory endpoint and pass the JSON response body to `acme_directory_response`.
+
+```
+GET https://<acme-host>/acme/<provisioner>/directory
+```
+
+```rust
+let directory_json = /* HTTP GET response body as serde_json::Value */;
+let directory = enrollment.acme_directory_response(directory_json)?;
+// directory.new_nonce, directory.new_account, directory.new_order are now populated
+```
+
+```typescript
+const directoryJson = await fetch(`${acmeHost}/acme/${provisioner}/directory`)
+  .then(r => r.json());
+const directory = enrollment.acmeDirectoryResponse(directoryJson);
+```
+
+</Step>
+
+<Step title="Get the first nonce">
+
+Make a `HEAD` request to the `new-nonce` URL from the directory. The nonce is in the `Replay-Nonce` response header.
+
+```
+HEAD https://<acme-host>/acme/<provisioner>/new-nonce
+```
+
+```rust
+let previous_nonce: String = /* Replay-Nonce header value */;
+```
+
+<Info>
+  Every subsequent ACME request consumes the nonce from the previous response's `Replay-Nonce` header. Keep track of the latest nonce after each call.
+</Info>
+
+</Step>
+
+<Step title="Create an ACME account">
+
+Build the signed account-creation request and `POST` it to `new-account`.
+
+```rust
+let account_request = enrollment.acme_new_account_request(&directory, previous_nonce)?;
+// POST account_request body to directory.new_account
+// Save the Replay-Nonce header from the response
+
+let account_response_json = /* HTTP 201 response body */;
+let account = enrollment.acme_new_account_response(account_response_json)?;
+// previous_nonce = Replay-Nonce from response headers
+```
+
+```typescript
+const accountRequest = enrollment.acmeNewAccountRequest(directory, previousNonce);
+const accountResponse = await fetch(directory.newAccount, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/jose+json' },
+  body: JSON.stringify(accountRequest),
+});
+const account = enrollment.acmeNewAccountResponse(await accountResponse.json());
+previousNonce = accountResponse.headers.get('Replay-Nonce');
+```
+
+</Step>
+
+<Step title="Create a new order">
+
+Submit an order that specifies both the device identifier and the user identifier.
+
+```rust
+let order_request = enrollment.acme_new_order_request(
+    "Alice Smith",                           // display_name
+    "wireapp://WqEq...!9e4e...@wire.localhost", // client_id (qualified Wire URI)
+    "alice_wire@wire.localhost",             // handle
+    std::time::Duration::from_secs(90 * 24 * 3600), // expiry
+    &directory,
+    &account,
+    previous_nonce,
+)?;
+// POST order_request to directory.new_order
+
+let new_order_json = /* HTTP 201 response body */;
+let new_order = enrollment.acme_new_order_response(new_order_json)?;
+// new_order.authorizations contains two URLs: one device, one user
+// previous_nonce = Replay-Nonce from response headers
+```
+
+The response contains two authorization URLs in `new_order.authorizations`. The order of the two authorization URLs is not guaranteed — you must check the `identifier.type` field of each authorization to determine which is `wireapp-device` and which is `wireapp-user`.
+
+</Step>
+
+<Step title="Fetch authorizations and challenges">
+
+Post to each authorization URL to retrieve the associated challenge.
+
+```rust
+for authz_url in &new_order.authorizations {
+    let authz_request = enrollment.acme_new_authz_request(
+        authz_url,
+        &account,
+        previous_nonce,
+    )?;
+    // POST authz_request to authz_url
+
+    let authz_json = /* HTTP 200 response body */;
+    let authz = enrollment.acme_new_authz_response(authz_json)?;
+    // previous_nonce = Replay-Nonce from response headers
+
+    match authz {
+        E2eiAcmeAuthorization::Device { challenge, identifier } => {
+            dpop_challenge = challenge;
+        }
+        E2eiAcmeAuthorization::User { challenge, keyauth, identifier } => {
+            oidc_challenge = challenge;
+            // keyauth must be included in the OIDC authorization request
+        }
+    }
+}
+```
+
+The `E2eiAcmeAuthorization::User` variant also provides a `keyauth` string. You must pass this value and the challenge's `target` URL to the OIDC authorization request so the IdP embeds them in the ID token.
+
+</Step>
+
+<Step title="Fetch a nonce from the Wire server">
+
+Before creating the DPoP token, fetch a fresh nonce from the Wire backend. This nonce prevents replay attacks against the access-token endpoint.
+
+```
+GET https://<wire-backend>/clients/<device-id>/nonce
+```
+
+```rust
+let backend_nonce: String = /* response body (plain text) */;
+```
+
+```kotlin
+val backendNonce = wireApi.getClientNonce(deviceId)
+```
+
+</Step>
+
+<Step title="Create the DPoP token">
+
+Generate a DPoP JWT that binds the Wire backend nonce, the ACME challenge token, and the client identity.
+
+```rust
+let dpop_token: String = enrollment.new_dpop_token(
+    "wireapp://WqEq...!9e4e...@wire.localhost", // client_id (qualified)
+    "Alice Smith",                              // display_name
+    &dpop_challenge,                            // from acme_new_authz_response
+    backend_nonce,                              // from Wire server
+    "alice_wire@wire.localhost",                // handle
+    Some("wire".into()),                        // team
+    std::time::Duration::from_secs(30),         // token expiry
+)?;
+```
+
+```typescript
+const dpopToken = enrollment.newDpopToken(
+  clientId,
+  displayName,
+  dpopChallenge,
+  backendNonce,
+  handle,
+  team,
+  30, // expiry in seconds
+);
+```
+
+The DPoP token is a `dpop+jwt` signed with the ACME account keypair. Its `aud` claim is the ACME challenge URL and its `htu` is the Wire access-token endpoint.
+
+</Step>
+
+<Step title="Get an access token from the Wire server">
+
+Exchange the DPoP token for a Wire access token by posting to the access-token endpoint. Include the DPoP token in the `DPoP` request header.
+
+```
+POST https://<wire-backend>/clients/<device-id>/access-token
+DPoP: <dpop_token>
+```
+
+```rust
+let access_token: String = /* token field from the JSON response body */;
+```
+
+The access token is a `at+jwt` signed by a Wire backend key that the ACME server trusts. It embeds the original DPoP token as the `proof` claim.
+
+</Step>
+
+<Step title="Complete the DPoP challenge">
+
+Submit the access token to the ACME server to satisfy the `wire-dpop-01` challenge.
+
+```rust
+let dpop_chall_request = enrollment.acme_dpop_challenge_request(
+    access_token,
+    &dpop_challenge,
+    &account,
+    previous_nonce,
+)?;
+// POST dpop_chall_request to dpop_challenge.url
+
+let chall_response_json = /* HTTP 200 response body */;
+enrollment.acme_new_challenge_response(chall_response_json)?;
+// previous_nonce = Replay-Nonce from response headers
+```
+
+A successful response has `"status": "valid"` for the challenge.
+
+</Step>
+
+<Step title="Complete the OIDC challenge">
+
+Initiate an OIDC Authorization Code + PKCE flow with the organization's identity provider. The authorization request must include the `keyauth` and `acme_aud` values from the earlier authorization step using the OIDC `claims` parameter.
+
+After the user authenticates, extract the ID token from the IdP's token response and submit it to the ACME server.
+
+```rust
+let oidc_chall_request = enrollment.acme_oidc_challenge_request(
+    id_token,          // ID token string from the IdP
+    &oidc_challenge,   // from acme_new_authz_response
+    &account,
+    previous_nonce,
+)?;
+// POST oidc_chall_request to oidc_challenge.url
+
+let chall_response_json = /* HTTP 200 response body */;
+enrollment.acme_new_challenge_response(chall_response_json)?;
+// previous_nonce = Replay-Nonce from response headers
+```
+
+```swift
+let oidcChallRequest = try enrollment.acmeOidcChallengeRequest(
+    idToken: idToken,
+    oidcChallenge: oidcChallenge,
+    account: account,
+    previousNonce: previousNonce
+)
+let challResponse = try await acmeClient.post(oidcChallenge.url, body: oidcChallRequest)
+try enrollment.acmeNewChallengeResponse(challResponse)
+```
+
+<Warning>
+  Both challenges must be completed before you check the order status. The ACME server validates them independently. Checking too early will return `pending` state even if one challenge is valid.
+</Warning>
+
+</Step>
+
+<Step title="Check order status">
+
+Poll the order until its status transitions to `ready`.
+
+```rust
+let check_order_request = enrollment.acme_check_order_request(
+    order_url,     // "location" header URL from the new-order response
+    &account,
+    previous_nonce,
+)?;
+// POST check_order_request to order_url
+
+let order_json = /* HTTP 200 response body */;
+let order = enrollment.acme_check_order_response(order_json)?;
+// order.finalize_url is where you submit the CSR
+// previous_nonce = Replay-Nonce from response headers
+
+// order status should now be "ready"
+```
+
+</Step>
+
+<Step title="Finalize the order (submit CSR)">
+
+Generate and submit a CSR to the ACME server's finalize URL. CoreCrypto constructs the CSR automatically from the enrollment keypair.
+
+```rust
+let finalize_request = enrollment.acme_finalize_request(
+    &order,
+    &account,
+    previous_nonce,
+)?;
+// POST finalize_request to order.finalize_url
+
+let finalize_json = /* HTTP 200 response body */;
+let finalize = enrollment.acme_finalize_response(finalize_json)?;
+// finalize.certificate_url is where you fetch the certificate chain
+// previous_nonce = Replay-Nonce from response headers
+```
+
+</Step>
+
+<Step title="Fetch the certificate chain">
+
+Fetch the issued certificate chain from the URL provided in the finalize response.
+
+```rust
+let certificate_request = enrollment.acme_x509_certificate_request(
+    finalize,
+    account,
+    previous_nonce,
+)?;
+// POST certificate_request to finalize.certificate_url
+
+let certificate_pem: String = /* HTTP 200 response body (PEM certificate chain) */;
+```
+
+The response body is a PEM-encoded certificate chain (end-entity certificate followed by any intermediate certificates).
+
+</Step>
+
+<Step title="Complete enrollment">
+
+Pass the PEM certificate chain to CoreCrypto. Use `e2ei_mls_init_only` for fresh installs (the MLS client has not been initialized yet) or `save_x509_credential` for credential rotation on an existing client.
+
+**Fresh install:**
+
+```rust
+let (credential_ref, crl_distribution_points) = transaction
+    .e2ei_mls_init_only(
+        &mut enrollment,
+        certificate_pem,
+        transport,  // Arc<dyn MlsTransport>
+    )
+    .await?;
+// The MLS session is now initialized with the X.509 credential.
+// Register any new CRL distribution points from crl_distribution_points.
+```
+
+**Credential rotation on an existing client:**
+
+```rust
+let (credential_ref, crl_distribution_points) = transaction
+    .save_x509_credential(&mut enrollment, certificate_pem)
+    .await?;
+
+// Apply the new credential to every conversation.
+for conversation_id in my_conversations {
+    let guard = transaction.conversation(&conversation_id).await?;
+    guard.set_credential_by_ref(&credential_ref).await?;
+}
+
+// Generate fresh key packages and replace old ones in the backend.
+transaction.generate_keypackage(/* ciphersuite, credential_type */).await?;
+
+// Remove stale credentials.
+transaction.remove_credential(old_credential_ref).await?;
+```
+
+<Info>
+  After `e2ei_mls_init_only` or `save_x509_credential` returns, the enrollment handle is consumed. Do not reuse it. Start a new enrollment if you need to renew the certificate.
+</Info>
+
+</Step>
+
+</Steps>
+
+## CRL distribution points
+
+Both `e2ei_mls_init_only` and `save_x509_credential` return a set of CRL distribution point URLs found in the certificate chain. You should fetch each CRL and register it:
+
+```rust
+for dp_url in crl_distribution_points {
+    let crl_der = /* HTTP GET dp_url — raw DER bytes */;
+    let registration = transaction
+        .e2ei_register_crl(dp_url.to_string(), crl_der)
+        .await?;
+    // registration.dirty is true if the CRL has changed since last registered
+    // registration.expiration is a Unix timestamp for the CRL's next-update
+}
+```
+
+## Checking E2EI status
+
+After enrollment, verify that E2EI is active for the client:
+
+```rust
+let enabled = transaction
+    .e2ei_is_enabled(Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519)
+    .await?;
+assert!(enabled);
+```
+
+See [E2EI overview](/e2ei/overview) for how to inspect the E2EI state of conversations and individual group members.

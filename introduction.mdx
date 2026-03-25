@@ -1,0 +1,83 @@
+---
+title: "Introduction"
+description: "Wire CoreCrypto is a Rust-based cryptographic library that provides a unified API for MLS and Proteus end-to-end encryption, with FFI bindings for TypeScript/WASM, Kotlin/Android, and Swift/iOS."
+---
+
+Wire CoreCrypto is the cryptographic backbone of Wire's secure messaging platform. It wraps the **Messaging Layer Security (MLS)** and **Proteus** protocols behind a single, ergonomic API — compiled once in Rust, and exposed to every platform through FFI bindings.
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Initialize CoreCrypto, create an MLS conversation, and send your first encrypted message.
+  </Card>
+  <Card title="Architecture" icon="sitemap" href="/concepts/architecture">
+    Learn how the keystore, MLS provider, and FFI layers fit together.
+  </Card>
+</CardGroup>
+
+## What CoreCrypto does
+
+CoreCrypto sits between your application and the raw protocol libraries. It:
+
+- **Abstracts MLS and Proteus** behind a single `CoreCrypto` struct and a transaction-based `CoreCryptoContext` API, hiding protocol-specific details.
+- **Manages an encrypted keystore** for all keying material — SQLCipher on native platforms, AES256-GCM over IndexedDB on WASM.
+- **Exposes a consistent cross-platform interface** through UniFFI (Kotlin/Swift) and `wasm-bindgen` (TypeScript), so one Rust codebase powers all targets.
+- **Enforces atomic state mutations** through transactions: changes are buffered in memory and only flushed to the keystore on commit.
+
+## Protocols supported
+
+### MLS (Messaging Layer Security)
+
+CoreCrypto implements MLS via a Wire-maintained fork of [OpenMLS](https://github.com/wireapp/openmls). MLS is an IETF standard group messaging protocol designed to provide:
+
+- **Forward secrecy** — past messages are safe even if current keys are compromised.
+- **Post-compromise security** — the protocol self-heals after a key compromise.
+- **Scalable group messaging** — efficient key updates for large groups.
+
+CoreCrypto exposes MLS through `mlsInit`, `createConversation`, `addClientsToConversation`, `encryptMessage`, and `decryptMessage` on the transaction context.
+
+### Proteus
+
+CoreCrypto also supports [Proteus](https://github.com/wireapp/proteus), Wire's Signal-based double-ratchet protocol. Proteus support is available via a Wire-maintained fork and is enabled as an optional feature. The same transaction-based API is used for Proteus operations (`proteusInit`, `proteusSessionFromPrekey`, `proteusEncrypt`, `proteusDecrypt`).
+
+<Note>
+  Proteus is a feature-flagged dependency. It is not enabled by default in the Rust crate. The platform FFI bindings (TypeScript, Kotlin, Swift) do include Proteus support in their published packages.
+</Note>
+
+## Platform support
+
+<CardGroup cols={2}>
+  <Card title="Rust (native)" icon="gear">
+    Direct use of the `core-crypto` crate. Full API access. Suitable for server-side and CLI tooling.
+  </Card>
+  <Card title="TypeScript / WASM" icon="js">
+    Published as `@wireapp/core-crypto` on npm. Browser and Node.js supported via a WASM binary (`wasm-bindgen`) with a native Node.js variant via N-API.
+  </Card>
+  <Card title="Kotlin / Android" icon="android">
+    Published to Maven Central as `com.wire:core-crypto-android`. UniFFI-generated Kotlin bindings wrapping a native `.so` library.
+  </Card>
+  <Card title="Swift / iOS" icon="apple">
+    Distributed as an XCFramework (`WireCoreCrypto`). UniFFI-generated Swift bindings with an async/await API.
+  </Card>
+</CardGroup>
+
+## Relationship to Wire
+
+This repository is part of the Wire open-source platform. CoreCrypto is used directly by Wire's mobile and web clients for all end-to-end encrypted messaging. The library is developed and maintained by the Wire CoreCrypto team.
+
+<Note>
+  Wire CoreCrypto is licensed under **GPL-3.0**. The Wire trademark and associated logos remain the exclusive property of Wire Swiss GmbH. For full licensing details, see [wire.com/legal/licenses/](https://wire.com/legal/licenses/).
+</Note>
+
+## Key design decisions
+
+**Transaction-based mutations.** All state-changing operations are performed inside a `transaction` callback. If the callback throws an error, all changes within that transaction are discarded. This prevents partial writes to the keystore and makes error recovery predictable.
+
+**Encrypted keystore.** All keying material is stored encrypted at rest. On native platforms, [SQLCipher](https://www.zetetic.net/sqlcipher/) is used. On WASM, the keystore is backed by the browser's `IndexedDB` with AES256-GCM encryption via RustCrypto.
+
+<Warning>
+  The WASM keystore's encryption at rest has not been independently audited. Treat it accordingly in security-sensitive deployments.
+</Warning>
+
+**Wire's OpenMLS fork.** CoreCrypto depends on a Wire-maintained fork of OpenMLS. This fork may include Wire-specific patches not yet upstream. The exact revision is pinned in `Cargo.toml`.
+
+**UniFFI for Kotlin and Swift.** The `crypto-ffi` crate uses [UniFFI](https://github.com/mozilla/uniffi-rs) to generate Kotlin and Swift bindings from Rust. This means the API surface on mobile is derived directly from the Rust type definitions.

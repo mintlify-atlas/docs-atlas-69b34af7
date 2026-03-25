@@ -1,0 +1,489 @@
+---
+title: "Building"
+description: "How to build CoreCrypto for each supported platform: TypeScript/WASM, Kotlin/JVM, Android, Swift/iOS, and native Rust."
+---
+
+CoreCrypto uses GNU Make as the top-level build orchestrator. Each platform has a dedicated Make target that compiles the Rust FFI library, generates language bindings, and assembles the final artifact.
+
+## General requirements
+
+All platforms require the following baseline tools.
+
+| Tool | Version | Install |
+| ---- | ------- | ------- |
+| Rust | `1.94.0` (pinned in `rust-toolchain.toml`) | [rustup.rs](https://rustup.rs/) |
+| GNU Make | ≥ 4.3 | [gnu.org/software/make](https://www.gnu.org/software/make/) |
+| cargo-nextest | latest | `cargo install --locked cargo-nextest` |
+
+The `rust-toolchain.toml` file at the repository root pins the exact toolchain version. Running any `cargo` or `make` command inside the repo will cause `rustup` to install `1.94.0` automatically if it is not already present.
+
+### Pre-commit hooks
+
+<Steps>
+  <Step title="Install the pre-commit framework">
+    Follow the instructions at [pre-commit.com](https://pre-commit.com/) for your OS.
+  </Step>
+  <Step title="Initialise the hooks">
+    ```bash
+    pre-commit install
+    ```
+  </Step>
+</Steps>
+
+## Platforms
+
+<Tabs>
+  <Tab title="TypeScript / WASM">
+    ### Prerequisites
+
+    <Steps>
+      <Step title="Add the WASM Rust target">
+        ```bash
+        rustup target add wasm32-unknown-unknown
+        ```
+      </Step>
+      <Step title="Install Node.js">
+        The recommended way is via [Volta](https://volta.sh/). Any method that puts a recent `node` on your `PATH` works.
+      </Step>
+      <Step title="Install Bun">
+        Follow the instructions on [bun.sh](https://bun.sh/).
+      </Step>
+      <Step title="Install wasm-bindgen-cli">
+        The CLI version must **exactly** match the `wasm-bindgen` crate version recorded in `Cargo.lock`.
+
+        ```bash
+        wasm_bindgen_version="$(
+          cargo metadata --format-version 1 |
+          jq -r '.packages[] | select (.name == "wasm-bindgen") | .version'
+        )"
+        cargo install wasm-bindgen-cli --version $wasm_bindgen_version
+        ```
+
+        <Warning>
+          A version mismatch between `wasm-bindgen-cli` and the `wasm-bindgen` crate in `Cargo.lock` will cause test failures. Always derive the version from `Cargo.lock` as shown above.
+        </Warning>
+      </Step>
+      <Step title="Install chromedriver for tests">
+        ```bash
+        bunx @puppeteer/browsers install --path ~/bin chrome-headless-shell
+        bunx @puppeteer/browsers install --path ~/bin chromedriver
+        ```
+      </Step>
+    </Steps>
+
+    ### Build
+
+    ```bash
+    make ts
+    ```
+
+    This builds the WASM binary and the TypeScript wrapper for the browser target.
+
+    ### Test
+
+    ```bash
+    make ts-test
+    ```
+
+    Tests run via WebdriverIO against a headless Chrome instance, plus Bun's built-in test runner for the native target.
+
+    <Tip>
+      Use the `CC_TEST_LOG_LEVEL` environment variable to control log verbosity during tests:
+      - `CC_TEST_LOG_LEVEL=1` — emit browser console logs
+      - `CC_TEST_LOG_LEVEL=2` — emit browser console logs **and** CoreCrypto internal logs
+    </Tip>
+
+    To run a specific test by name:
+
+    ```bash
+    make ts-test TEST="<test name or regex>"
+    ```
+  </Tab>
+
+  <Tab title="Kotlin / JVM">
+    ### Prerequisites
+
+    <Steps>
+      <Step title="Install SDKMAN!">
+        ```bash
+        curl -s "https://get.sdkman.io" | bash
+        ```
+      </Step>
+      <Step title="Install Java 17">
+        ```bash
+        sdk install java 17.0.17-tem
+        ```
+      </Step>
+      <Step title="Install Kotlin">
+        ```bash
+        sdk install kotlin
+        ```
+      </Step>
+    </Steps>
+
+    ### Build
+
+    ```bash
+    make jvm
+    ```
+
+    Automatically selects `aarch64-apple-darwin` on macOS or `x86_64-unknown-linux-gnu` on Linux.
+
+    ### Test
+
+    ```bash
+    make jvm-test
+    ```
+  </Tab>
+
+  <Tab title="Android">
+    ### Prerequisites
+
+    <Steps>
+      <Step title="Install Android SDK and Build-Tools">
+        Install [Android Studio](https://developer.android.com/studio). Ensure Build-Tools for API level 30 or higher are present.
+
+        <Warning>
+          On macOS, you must set `ANDROID_SDK_ROOT` manually:
+
+          ```bash
+          export ANDROID_SDK_ROOT=~/Android/Sdk
+          ```
+        </Warning>
+      </Step>
+      <Step title="Install the Android NDK">
+        Install the NDK from Android Studio (**SDK Manager → SDK Tools → NDK**). Then set `ANDROID_NDK_HOME` to the NDK path:
+
+        ```bash
+        export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/<version>"
+        ```
+      </Step>
+      <Step title="Add Android Rust targets">
+        ```bash
+        rustup target add x86_64-linux-android aarch64-linux-android armv7-linux-androideabi
+        ```
+      </Step>
+    </Steps>
+
+    ### Build
+
+    ```bash
+    make android
+    ```
+
+    Builds `libcore_crypto_ffi.so` for all three Android ABIs (ARMv7, AArch64, x86_64), generates the Kotlin UniFFI bindings, and assembles the AAR via Gradle.
+
+    ### Test
+
+    ```bash
+    make android-test
+    ```
+
+    On Linux the x86_64 target is used; on macOS the AArch64 target is used.
+  </Tab>
+
+  <Tab title="Swift / iOS">
+    <Note>
+      Swift and iOS builds are only supported on macOS.
+    </Note>
+
+    ### Prerequisites
+
+    <Steps>
+      <Step title="Install Xcode and command-line tools">
+        Install Xcode from [developer.apple.com/xcode](https://developer.apple.com/xcode/) and accept the license. Then install the command-line tools:
+
+        ```bash
+        xcode-select --install
+        ```
+      </Step>
+      <Step title="Add iOS Rust targets">
+        ```bash
+        rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+        ```
+      </Step>
+    </Steps>
+
+    ### Build
+
+    ```bash
+    make ios
+    ```
+
+    Builds `libcore_crypto_ffi` for the physical device target (`aarch64-apple-ios`) and the simulator target (`aarch64-apple-ios-sim`), then generates Swift UniFFI bindings.
+
+    ### XCFramework
+
+    To produce the distributable `.xcframework` bundles:
+
+    ```bash
+    make ios-create-xcframework
+    ```
+
+    This runs `xcodebuild archive` for both device and simulator slices, then calls `xcodebuild -create-xcframework` to merge them. The output is two zip archives:
+    - `WireCoreCrypto.xcframework.zip`
+    - `WireCoreCryptoUniffi.xcframework.zip`
+
+    ### Test
+
+    ```bash
+    make ios-test
+    ```
+
+    Runs the Swift test suite in the iOS simulator. macOS only.
+  </Tab>
+
+  <Tab title="Rust (native)">
+    ### Build
+
+    ```bash
+    cargo build
+    ```
+
+    For a release build:
+
+    ```bash
+    cargo build --release
+    ```
+
+    You can also pass `RELEASE=1` to any Make target to enable release mode across the whole build:
+
+    ```bash
+    make ts RELEASE=1
+    ```
+
+    ### Test
+
+    ```bash
+    cargo nextest run
+    ```
+
+    #### Feature flags
+
+    | Flag | Description |
+    | ---- | ----------- |
+    | `proteus` | Enable Proteus session support |
+    | `test-all-cipher` | Run tests against all MLS ciphersuites (slow) |
+
+    ```bash
+    # Run tests against all ciphersuites (takes a long time)
+    cargo nextest run --features test-all-cipher
+    ```
+
+    #### Running specific tests
+
+    Pass a test filter to nextest:
+
+    ```bash
+    cargo nextest run <filter>
+    ```
+
+    For example, to run all tests whose name contains `mls_create`:
+
+    ```bash
+    cargo nextest run mls_create
+    ```
+
+    #### Keystore WASM tests
+
+    To run keystore unit tests on the `wasm32-unknown-unknown` target (requires the WASM build prerequisites above):
+
+    ```bash
+    cargo test --target wasm32-unknown-unknown -p core-crypto-keystore
+    ```
+
+    <Note>
+      `cargo-nextest` does not work reliably with the WASM test runner; use `cargo test` for WASM keystore tests.
+    </Note>
+  </Tab>
+</Tabs>
+
+## Interop testing
+
+The interop test suite verifies that all binding layers can exchange MLS messages with each other. It is a superset of the per-platform test requirements.
+
+<Steps>
+  <Step title="Run all per-platform test suites">
+    Complete the TypeScript, Kotlin/JVM, Android, and (on macOS) Swift/iOS test runs first. The interop test relies on the build artifacts produced by those steps.
+  </Step>
+  <Step title="Install Chrome and chromedriver">
+    Follow the same chromedriver setup described in the TypeScript/WASM tab above.
+  </Step>
+  <Step title="Run the interop tests">
+    ```bash
+    make interop-test
+    ```
+  </Step>
+</Steps>
+
+## End-to-end identity (E2EI) testing
+
+E2EI tests verify the full OIDC certificate flow and require a running container runtime (Docker or Podman).
+
+### Prepare the container runtime
+
+<Tabs>
+  <Tab title="Linux — Docker">
+    ```bash
+    systemctl start docker.service
+    ```
+  </Tab>
+  <Tab title="Linux — Podman">
+    ```bash
+    # Start socket activation
+    systemctl --user start podman.socket
+
+    # Verify
+    podman version
+
+    # If the above fails, point DOCKER_HOST at Podman's socket
+    export DOCKER_HOST=unix:///run/user/$UID/podman/podman.sock
+    ```
+  </Tab>
+  <Tab title="macOS — Docker">
+    ```bash
+    # Install Docker and Docker Desktop
+    brew install docker docker-desktop
+
+    # Launch Docker Desktop as a GUI application, then verify:
+    docker version
+    ```
+  </Tab>
+  <Tab title="macOS — Podman">
+    ```bash
+    brew install podman
+
+    sudo podman-mac-helper install
+
+    # Create a VM using a known-good image version
+    podman machine init --image docker://quay.io/podman/machine-os:5.5
+
+    podman machine start
+
+    # Verify (should print 5.5.x)
+    podman version
+
+    # Symlink docker → podman (test scripts expect the `docker` command)
+    ln -s /opt/homebrew/bin/podman /opt/homebrew/bin/docker
+    ```
+  </Tab>
+</Tabs>
+
+### Choose the OIDC identity provider
+
+Set the `TEST_IDP` environment variable before running tests:
+
+```bash
+# Use Keycloak
+export TEST_IDP=keycloak
+
+# Or use Authelia
+export TEST_IDP=authelia
+```
+
+### Run all E2EI tests
+
+```bash
+bash scripts/run-e2ei-tests.sh
+```
+
+The script starts the required containers, runs all tests, and cleans up containers and processes on exit.
+
+### Run specific E2EI tests
+
+Arguments after the script name are forwarded to `cargo nextest`:
+
+```bash
+bash scripts/run-e2ei-tests.sh alg::p256
+```
+
+### Manually invoke tests
+
+For finer control, start `test-wire-server` manually:
+
+<Steps>
+  <Step title="Start test-wire-server">
+    ```bash
+    cargo run --locked --bin test-wire-server
+    ```
+
+    Note the address printed on stdout, for example `127.0.0.1:20530`.
+  </Step>
+  <Step title="Export the server address">
+    ```bash
+    export TEST_WIRE_SERVER_ADDR=127.0.0.1:20530
+    ```
+  </Step>
+  <Step title="Run a specific test">
+    ```bash
+    cargo nextest run --locked --ignore-default-filter -p wire-e2e-identity alg::p256
+    ```
+  </Step>
+  <Step title="Clean up containers">
+    ```bash
+    # If using Keycloak
+    docker kill keycloak && docker rm keycloak
+
+    # If using Authelia
+    docker kill authelia.local && docker rm authelia.local
+    ```
+
+    Also terminate the `test-wire-server` process.
+  </Step>
+</Steps>
+
+## Formatting and linting
+
+All languages are covered by top-level Make targets:
+
+```bash
+make fmt    # Format all files
+make check  # Lint all files
+```
+
+Individual targets are available if you only need one language:
+
+| Target | Language | Tool |
+| ------ | -------- | ---- |
+| `make rust-fmt` / `make rust-check` | Rust | `cargo +nightly fmt`, `cargo clippy` |
+| `make swift-fmt` / `make swift-check` | Swift | `swift-format`, `swiftlint` |
+| `make kotlin-fmt` / `make kotlin-check` | Kotlin | `ktlint` |
+| `make ts-fmt` / `make ts-check` | TypeScript | `eslint`, `tsc` |
+
+### Per-language tool installation
+
+<Tabs>
+  <Tab title="Swift">
+    - Formatter: [swift-format](https://github.com/swiftlang/swift-format)
+    - Linter: [SwiftLint](https://github.com/realm/SwiftLint)
+
+    Both tools are available via Homebrew:
+
+    ```bash
+    brew install swift-format swiftlint
+    ```
+  </Tab>
+  <Tab title="Kotlin">
+    - Formatter and linter: [ktlint](https://github.com/pinterest/ktlint)
+
+    Install via Homebrew or from the ktlint GitHub releases page:
+
+    ```bash
+    brew install ktlint
+    ```
+  </Tab>
+  <Tab title="Markdown">
+    Markdown files are formatted with `mdformat` and the following extensions:
+
+    ```bash
+    pip install mdformat mdformat-gfm mdformat-frontmatter mdformat-footnote mdformat-gfm-alerts mdformat-toc
+    ```
+  </Tab>
+  <Tab title="TOML">
+    TOML files are formatted with [taplo](https://taplo.tamasfe.dev/):
+
+    ```bash
+    cargo install taplo-cli
+    ```
+  </Tab>
+</Tabs>
